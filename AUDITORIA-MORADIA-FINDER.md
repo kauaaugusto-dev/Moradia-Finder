@@ -175,6 +175,40 @@ As seguintes correções foram adicionadas após a auditoria inicial:
 - Estrutura de alertas persistida localmente com remoção e criação.
 - Migrações de trigger de perfil e restrições financeiras/geométricas.
 
+## Correção da busca real
+
+Causa exata: o formulário chamava apenas `setActivePage('Resultados')`. Não existia serviço externo, Edge Function ou variável de integração no fluxo.
+
+Implementado:
+
+- Edge Function `search-properties` consultando SerpAPI no backend.
+- Limite por cidade, orçamento e quartos.
+- Diagnóstico por fonte, tempo, quantidade e falha.
+- Links diretos para fontes externas que não possuem integração ativa.
+- Tratamento explícito de Supabase não configurado.
+- Detecção básica de duplicados por URL e título.
+- Persistência da pesquisa no Supabase quando há sessão.
+- Estado de carregamento e mensagem distinta para ausência de resultados.
+
+Fontes previstas na Edge Function:
+
+- OLX
+- Viva Real
+- ZAP Imóveis
+- QuintoAndar
+- Imovelweb
+- Chaves na Mão
+- Mercado Livre Imóveis
+
+A integração não foi declarada como funcional sem credencial. É necessário configurar `SERPAPI_API_KEY` como segredo no Supabase e fazer deploy da função.
+
+Testes desta correção:
+
+- 6 testes Vitest aprovados.
+- Build aprovado.
+- Interface testada com Supabase ausente: mostrou erro claro e não exibiu anúncios fictícios.
+- Nenhum anúncio real foi contabilizado sem backend configurado.
+
 Validações concluídas:
 
 - `npm run test`: 5 testes aprovados.

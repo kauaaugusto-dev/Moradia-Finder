@@ -20,6 +20,23 @@ Na Vercel, acesse **Settings > Environment Variables** e cadastre:
 
 Para execução local, copie `.env.example` para `.env` e preencha as duas variáveis.
 
+## Busca real de imóveis
+
+A busca automática utiliza uma Edge Function do Supabase com SerpAPI. Configure no Supabase:
+
+```text
+SERPAPI_API_KEY=chave_serpapi
+```
+
+Depois faça deploy da função:
+
+```powershell
+npx supabase functions deploy search-properties
+npx supabase secrets set SERPAPI_API_KEY=sua_chave
+```
+
+Sem essa credencial, o sistema informa que a busca automática não está disponível e oferece links externos diretos. Não são exibidos anúncios fictícios.
+
 ## Qualidade dos dados
 
 - Nenhum anúncio fictício é exibido como real.

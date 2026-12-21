@@ -13,9 +13,9 @@ export type StoredPropertyInput = {
   iptu: number | null
   condo: number | null
   deposit: number | null
-  rooms: number
-  bathrooms: number
-  parking: number
+  rooms: number | null
+  bathrooms: number | null
+  parking: number | null
   verifiedAt: string
 }
 
@@ -90,5 +90,16 @@ export async function saveExportHistoryToSupabase(input: {
     model_name: input.modelName,
     filters: input.filters,
     fields: input.fields,
+  })
+}
+
+export async function saveSearchToSupabase(input: {
+  userId: string
+  filters: Record<string, unknown>
+}) {
+  if (!supabase) return
+  await supabase.from('searches').insert({
+    user_id: input.userId,
+    filters: input.filters,
   })
 }

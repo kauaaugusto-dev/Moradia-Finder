@@ -11,9 +11,9 @@ export type ExportProperty = {
   rent: number | null
   iptu: number | null
   condo: number | null
-  rooms: number
-  bathrooms: number
-  parking: number
+  rooms: number | null
+  bathrooms: number | null
+  parking: number | null
   distance: number
   source: string
   sourceUrl: string

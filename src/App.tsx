@@ -6,7 +6,8 @@ import {
   CheckCircle2, Clock3, Trash2, Download, FileText, GripVertical, UserRound, LogIn,
 } from 'lucide-react'
 import { useAuth } from './lib/auth'
-import { saveExportHistoryToSupabase, saveFavoriteToSupabase, savePropertyToSupabase } from './lib/propertyRepository'
+import { saveExportHistoryToSupabase, saveFavoriteToSupabase, savePropertyToSupabase, saveSearchToSupabase } from './lib/propertyRepository'
+import { searchRealProperties, type RealProperty, type SearchDiagnostic } from './lib/propertySearch'
 import {
   exportCsv, exportExcel, exportJson, exportPdf, exportFields,
   type ExportField,
@@ -22,9 +23,9 @@ type Property = {
   rent: number | null
   iptu: number | null
   condo: number | null
-  rooms: number
-  bathrooms: number
-  parking: number
+  rooms: number | null
+  bathrooms: number | null
+  parking: number | null
   distance: number
   source: string
   sourceUrl: string
@@ -70,6 +71,14 @@ function monthlyCost(property: Property) {
   return property.rent + property.iptu + property.condo
 }
 
+function hashId(value: string): number {
+  let hash = 0
+  for (let index = 0; index < value.length; index++) {
+    hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0
+  }
+  return Math.abs(hash)
+}
+
 function budgetClass(property: Property) {
   const cost = monthlyCost(property)
   if (cost === null) return { label: 'Custo não informado', className: 'near' }
@@ -87,8 +96,8 @@ function App() {
   const [mobileNav, setMobileNav] = useState(false)
   const [favorites, setFavorites] = useState<number[]>([])
   const [search, setSearch] = useState('')
-  const [city, setCity] = useState('')
-  const [maxMonthly, setMaxMonthly] = useState(1100)
+  const [city, setCity] = useState('Piracaia')
+  const [maxMonthly, setMaxMonthly] = useState(1000)
   const [minRooms, setMinRooms] = useState(1)
   const [sort, setSort] = useState('monthly')
   const [showExport, setShowExport] = useState(false)
@@ -97,6 +106,11 @@ function App() {
   const [alerts, setAlerts] = useState<Array<{ id: number, title: string, city: string, maxRent: number }>>(() => {
     try { return JSON.parse(localStorage.getItem(ALERTS_KEY) || '[]') } catch { return [] }
   })
+  const [realProperties, setRealProperties] = useState<RealProperty[]>([])
+  const [searchDiagnostics, setSearchDiagnostics] = useState<SearchDiagnostic[]>([])
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [searchPerformed, setSearchPerformed] = useState(false)
   const [selectedExportIds, setSelectedExportIds] = useState<number[]>([])
   const [exportHistory, setExportHistory] = useState<ExportHistory[]>(() => {
     try {
@@ -133,25 +147,53 @@ function App() {
   }
 
   const filtered = useMemo(() => {
-    const list = properties.filter((property) => {
+    const combinedProperties: Property[] = [
+      ...properties,
+      ...realProperties.map((property): Property => ({
+        id: hashId(property.id),
+        title: property.title,
+        city: property.city,
+        neighborhood: property.neighborhood,
+        type: property.type,
+        rent: property.rent,
+        iptu: property.iptu,
+        condo: property.condo,
+        rooms: property.rooms,
+        bathrooms: property.bathrooms,
+        parking: property.parking,
+        distance: property.distance,
+        source: property.source,
+        sourceUrl: property.sourceUrl,
+        verifiedAt: property.verifiedAt,
+        image: property.image || undefined,
+        deposit: property.deposit,
+        description: property.description,
+      })),
+    ]
+    const list = combinedProperties.filter((property) => {
       const text = `${property.title} ${property.city} ${property.neighborhood}`.toLowerCase()
       const cost = monthlyCost(property)
       return (!search || text.includes(search.toLowerCase()))
         && (!city || property.city === city)
         && (cost === null ? maxMonthly >= 5000 : cost <= maxMonthly)
-        && property.rooms >= minRooms
+        && (property.rooms === null || property.rooms >= minRooms)
     })
     return [...list].sort((a, b) => {
       if (sort === 'distance') return a.distance - b.distance
-      if (sort === 'rooms') return b.rooms - a.rooms
+      if (sort === 'rooms') return (b.rooms ?? 0) - (a.rooms ?? 0)
       if (sort === 'recent') return b.id - a.id
       const aCost = monthlyCost(a)
       const bCost = monthlyCost(b)
+      if (sort === 'highest') {
+        if (aCost === null) return 1
+        if (bCost === null) return -1
+        return bCost - aCost
+      }
       if (aCost === null) return 1
       if (bCost === null) return -1
       return aCost - bCost
     })
-  }, [properties, search, city, maxMonthly, minRooms, sort])
+  }, [properties, realProperties, search, city, maxMonthly, minRooms, sort])
 
   const navItems = [
     { label: 'Dashboard', icon: LayoutDashboard },
@@ -167,6 +209,41 @@ function App() {
   ]
 
   const cityOptions = [...new Set(properties.map((property) => property.city))]
+  const executeRealSearch = async () => {
+    setSearchLoading(true)
+    setSearchError('')
+    setSearchPerformed(true)
+    setSearchDiagnostics([])
+    try {
+      const result = await searchRealProperties({
+        cities: [
+          city || 'Piracaia',
+          'Bom Jesus dos Perdões',
+          'Atibaia',
+          'Nazaré Paulista',
+          'Joanópolis',
+          'Bragança Paulista',
+        ],
+        maxRent: maxMonthly,
+        minRooms,
+      })
+      setSearchDiagnostics(result.diagnostics)
+      setRealProperties(result.properties)
+      if (user) void saveSearchToSupabase({
+        userId: user.id,
+        filters: { city, maxRent: maxMonthly, minRooms, sources: result.diagnostics.map((item) => item.source) },
+      })
+      if (result.error) setSearchError(result.error)
+      if (result.configured === false && !result.error) {
+        setSearchError('Pesquisa automática não configurada no backend.')
+      }
+    } catch (error) {
+      setRealProperties([])
+      setSearchError(error instanceof Error ? error.message : 'Falha desconhecida ao executar a pesquisa.')
+    } finally {
+      setSearchLoading(false)
+    }
+  }
   const visibleProperties = activePage === 'Favoritos'
     ? filtered.filter((property) => favorites.includes(property.id))
     : filtered
@@ -231,12 +308,21 @@ function App() {
               <section className="search-panel">
                 <div className="search-field">
                   <Search size={18} />
-                  <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar por cidade, bairro ou imóvel" />
+                  <input value={city} onChange={(event) => setCity(event.target.value)} placeholder="Cidade, bairro ou imóvel" />
                 </div>
-                <button className="select-button"><MapPin size={16} /> Piracaia e região <ChevronDown size={15} /></button>
-                <button className="select-button"><Wallet size={16} /> Até R$ 1.000 <ChevronDown size={15} /></button>
-                <button className="search-button" onClick={() => setActivePage('Resultados')}>Buscar imóveis</button>
+                <select className="select-button" value={city} onChange={(event) => setCity(event.target.value)}>
+                  {['Piracaia', 'Bom Jesus dos Perdões', 'Atibaia', 'Nazaré Paulista', 'Joanópolis', 'Bragança Paulista'].map((option) => <option key={option}>{option}</option>)}
+                </select>
+                <select className="select-button" value={maxMonthly} onChange={(event) => setMaxMonthly(Number(event.target.value))}>
+                  <option value={1000}>Até R$ 1.000</option>
+                  <option value={1100}>Até R$ 1.100</option>
+                  <option value={5000}>Sem limite</option>
+                </select>
+                <button className="search-button" onClick={async () => { await executeRealSearch(); setActivePage('Resultados') }} disabled={searchLoading}>
+                  {searchLoading ? 'Pesquisando...' : 'Buscar imóveis reais'}
+                </button>
               </section>
+              {searchError && <div className="search-error"><strong>Pesquisa não concluída</strong><p>{searchError}</p></div>}
 
               <section className="stats-grid">
                 <StatCard icon={<Building2 />} label="Imóveis encontrados" value={properties.length.toString()} detail="Nenhum dado fictício" color="blue" />
@@ -253,11 +339,12 @@ function App() {
           )}
 
           {(activePage === 'Busca' || activePage === 'Resultados') && (
+            <>
             <section className="filters">
               <label>Cidade
                 <select value={city} onChange={(event) => setCity(event.target.value)}>
                   <option value="">Todas as cidades</option>
-                  {cityOptions.map((option) => <option key={option}>{option}</option>)}
+                  {['Piracaia', 'Bom Jesus dos Perdões', 'Atibaia', 'Nazaré Paulista', 'Joanópolis', 'Bragança Paulista', ...cityOptions].filter((option, index, all) => all.indexOf(option) === index).map((option) => <option key={option}>{option}</option>)}
                 </select>
               </label>
               <label>Custo mensal
@@ -275,6 +362,7 @@ function App() {
               <label>Ordenar por
                 <select value={sort} onChange={(event) => setSort(event.target.value)}>
                   <option value="monthly">Menor custo mensal</option>
+                  <option value="highest">Maior custo mensal</option>
                   <option value="distance">Mais próximo</option>
                   <option value="rooms">Mais quartos</option>
                   <option value="recent">Mais recente</option>
@@ -282,6 +370,35 @@ function App() {
               </label>
               <button className="clear-button" onClick={() => { setCity(''); setMaxMonthly(5000); setMinRooms(1); setSearch('') }}>Limpar filtros</button>
             </section>
+            <div className="real-search-actions">
+              <button className="primary-button" onClick={executeRealSearch} disabled={searchLoading}>
+                <Search size={16} /> {searchLoading ? 'Consultando fontes...' : 'Pesquisar imóveis reais'}
+              </button>
+              <span>{realProperties.length} anúncio{realProperties.length === 1 ? '' : 's'} real{realProperties.length === 1 ? '' : 'is'} nesta pesquisa</span>
+            </div>
+            {searchError && <div className="search-error"><strong>Falha da busca externa</strong><p>{searchError}</p></div>}
+            {searchPerformed && (
+              <details className="search-diagnostics" open>
+                <summary>Diagnóstico da busca</summary>
+                {searchDiagnostics.length === 0 ? (
+                  <p>Nenhuma fonte foi consultada. Verifique a configuração do backend.</p>
+                ) : (
+                  <div className="diagnostic-list">
+                    {searchDiagnostics.map((diagnostic) => (
+                      <div className="diagnostic-row" key={diagnostic.source}>
+                        <span className={`diagnostic-status ${diagnostic.status}`}>{diagnostic.status === 'responded' ? 'Respondeu' : 'Indisponível'}</span>
+                        <strong>{diagnostic.source}</strong>
+                        <span>{diagnostic.count} anúncios</span>
+                        <span>{diagnostic.elapsedMs} ms</span>
+                        {diagnostic.error && <small>{diagnostic.error}</small>}
+                        <a href={diagnostic.searchUrl} target="_blank" rel="noreferrer">Pesquisa externa <ExternalLink size={12} /></a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </details>
+            )}
+            </>
           )}
 
           {(activePage === 'Resultados' || activePage === 'Favoritos') && (
@@ -425,12 +542,20 @@ function App() {
               {filtered.length === 0 && (
                 <div className="empty-state">
                   <div className="empty-icon"><Building2 size={29} /></div>
-                  <h3>Nenhum imóvel registrado</h3>
-                  <p>Adicione um anúncio real ou cadastre um link encontrado externamente. Não exibiremos dados inventados.</p>
+                  <h3>{searchPerformed ? 'Nenhum anúncio real encontrado' : 'Nenhum imóvel registrado'}</h3>
+                  <p>{searchPerformed
+                    ? 'A pesquisa não encontrou resultados nas fontes consultadas. Confira o diagnóstico ou use uma pesquisa externa abaixo.'
+                    : 'Adicione um anúncio real ou cadastre um link encontrado externamente. Não exibiremos dados inventados.'}</p>
                   <button className="primary-button" onClick={() => setShowAdd(true)}><Plus size={17} /> Registrar imóvel real</button>
                   <div className="source-links">
-                    {['OLX', 'Viva Real', 'ZAP', 'QuintoAndar', 'Imovelweb'].map((source) => (
-                      <a key={source} href={`https://www.google.com/search?q=${encodeURIComponent(`${source} aluguel Piracaia SP`)}`} target="_blank" rel="noreferrer">
+                    {[
+                      ['OLX', `https://www.olx.com.br/imoveis/aluguel/estado-sp?q=${encodeURIComponent(city || 'Piracaia')}`],
+                      ['Viva Real', `https://www.vivareal.com.br/aluguel/sp/${encodeURIComponent((city || 'Piracaia').toLowerCase())}/`],
+                      ['ZAP', `https://www.zapimoveis.com.br/aluguel/sp+${encodeURIComponent((city || 'Piracaia').toLowerCase())}/`],
+                      ['QuintoAndar', `https://www.quintoandar.com.br/alugar/imovel/${encodeURIComponent((city || 'Piracaia').toLowerCase())}-sp-brasil`],
+                      ['Imovelweb', `https://www.imovelweb.com.br/imoveis-aluguel-${encodeURIComponent((city || 'Piracaia').toLowerCase())}-sp.html`],
+                    ].map(([source, link]) => (
+                      <a key={source} href={link} target="_blank" rel="noreferrer">
                         {source} <ExternalLink size={13} />
                       </a>
                     ))}
