@@ -3,8 +3,12 @@ import {
   Bell, Building2, ChevronDown, Heart, House, LayoutDashboard, Map,
   MapPin, Menu, Plus, Search, Settings, SlidersHorizontal, Wallet,
   X, ExternalLink, BedDouble, Bath, CarFront, CalendarDays,
-  CheckCircle2, Clock3, Trash2,
+  CheckCircle2, Clock3, Trash2, Download, FileText, GripVertical,
 } from 'lucide-react'
+import {
+  exportCsv, exportExcel, exportJson, exportPdf, exportFields,
+  type ExportField,
+} from './exportUtils'
 import './App.css'
 
 type Property = {
@@ -32,6 +36,17 @@ type Property = {
 }
 
 const STORAGE_KEY = 'moradia-finder-properties'
+const EXPORT_HISTORY_KEY = 'moradia-finder-export-history'
+const EXPORT_MODELS_KEY = 'moradia-finder-export-models'
+
+type ExportHistory = {
+  id: number
+  name: string
+  format: string
+  count: number
+  date: string
+  model: string
+}
 
 function readProperties(): Property[] {
   try {
@@ -68,6 +83,15 @@ function App() {
   const [maxMonthly, setMaxMonthly] = useState(1100)
   const [minRooms, setMinRooms] = useState(1)
   const [sort, setSort] = useState('monthly')
+  const [showExport, setShowExport] = useState(false)
+  const [selectedExportIds, setSelectedExportIds] = useState<number[]>([])
+  const [exportHistory, setExportHistory] = useState<ExportHistory[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(EXPORT_HISTORY_KEY) || '[]')
+    } catch {
+      return []
+    }
+  })
 
   const saveProperties = (next: Property[]) => {
     setProperties(next)
@@ -97,10 +121,14 @@ function App() {
     { label: 'Mapa', icon: Map },
     { label: 'Favoritos', icon: Heart },
     { label: 'Alertas', icon: Bell },
+    { label: 'Minhas exportações', icon: FileText },
     { label: 'Configurações', icon: Settings },
   ]
 
   const cityOptions = [...new Set(properties.map((property) => property.city))]
+  const visibleProperties = activePage === 'Favoritos'
+    ? filtered.filter((property) => favorites.includes(property.id))
+    : filtered
 
   return (
     <div className="app-shell">
@@ -210,6 +238,38 @@ function App() {
             </section>
           )}
 
+          {(activePage === 'Resultados' || activePage === 'Favoritos') && (
+            <div className="export-toolbar">
+              <div>
+                <strong>{activePage === 'Favoritos' ? favorites.length : filtered.length}</strong>
+                <span> {activePage === 'Favoritos' ? 'favoritos disponíveis' : 'imóveis encontrados'}</span>
+                {selectedExportIds.length > 0 && <b>{selectedExportIds.length} selecionados</b>}
+              </div>
+              <button className="primary-button" onClick={() => setShowExport(true)} disabled={(activePage === 'Favoritos' ? favorites.length : filtered.length) === 0}>
+                <Download size={16} /> Exportar imóveis
+              </button>
+            </div>
+          )}
+
+          {activePage === 'Minhas exportações' && (
+            <section className="export-history">
+              {exportHistory.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon"><FileText size={29} /></div>
+                  <h3>Nenhuma exportação ainda</h3>
+                  <p>Os arquivos gerados serão registrados aqui nesta sessão.</p>
+                </div>
+              ) : exportHistory.map((item) => (
+                <article className="history-row" key={item.id}>
+                  <div className="history-icon"><FileText size={18} /></div>
+                  <div className="history-main"><strong>{item.name}</strong><span>{item.model} · {item.format}</span></div>
+                  <div className="history-meta"><strong>{item.count}</strong><span>imóveis</span></div>
+                  <time>{item.date}</time>
+                </article>
+              ))}
+            </section>
+          )}
+
           {activePage === 'Mapa' ? (
             <section className="map-placeholder">
               <div className="map-grid" />
@@ -220,15 +280,17 @@ function App() {
                 <button className="primary-button" onClick={() => setShowAdd(true)}><Plus size={17} /> Adicionar imóvel</button>
               </div>
             </section>
-          ) : (
+          ) : activePage !== 'Minhas exportações' ? (
             <section className="properties-grid">
-              {filtered.map((property) => (
+              {visibleProperties.map((property) => (
                 <PropertyCard
                   key={property.id}
                   property={property}
                   favorite={favorites.includes(property.id)}
                   onFavorite={() => setFavorites((current) => current.includes(property.id) ? current.filter((id) => id !== property.id) : [...current, property.id])}
                   onOpen={() => setSelectedProperty(property)}
+                  exportSelected={selectedExportIds.includes(property.id)}
+                  onExportSelect={() => setSelectedExportIds((current) => current.includes(property.id) ? current.filter((id) => id !== property.id) : [...current, property.id])}
                 />
               ))}
               {filtered.length === 0 && (
@@ -247,12 +309,193 @@ function App() {
                 </div>
               )}
             </section>
-          )}
+          ) : null}
         </div>
       </main>
 
       {showAdd && <AddPropertyModal onClose={() => setShowAdd(false)} onSave={(property) => { saveProperties([property, ...properties]); setShowAdd(false) }} />}
       {selectedProperty && <PropertyModal property={selectedProperty} onClose={() => setSelectedProperty(null)} onDelete={() => { saveProperties(properties.filter((p) => p.id !== selectedProperty.id)); setSelectedProperty(null) }} />}
+      {showExport && (
+        <ExportModal
+          properties={properties}
+          filteredProperties={activePage === 'Favoritos' ? visibleProperties : filtered}
+          favoriteIds={favorites}
+          selectedIds={selectedExportIds}
+          filters={`Cidade: ${city || 'Todas'} · Custo máximo: ${maxMonthly >= 5000 ? 'Sem limite' : money(maxMonthly)} · Mínimo de quartos: ${minRooms}`}
+          onClose={() => setShowExport(false)}
+          onComplete={(item) => {
+            const next = [item, ...exportHistory]
+            setExportHistory(next)
+            localStorage.setItem(EXPORT_HISTORY_KEY, JSON.stringify(next))
+            setShowExport(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function ExportModal({ properties, filteredProperties, favoriteIds, selectedIds, filters, onClose, onComplete }: {
+  properties: Property[]
+  filteredProperties: Property[]
+  favoriteIds: number[]
+  selectedIds: number[]
+  filters: string
+  onClose: () => void
+  onComplete: (item: ExportHistory) => void
+}) {
+  const [scope, setScope] = useState(selectedIds.length ? 'selected' : 'filtered')
+  const [format, setFormat] = useState('xlsx')
+  const [modelName, setModelName] = useState('Lista completa de imóveis')
+  const [fields, setFields] = useState<ExportField[]>(exportFields.slice(0, 12))
+  const [savedModels, setSavedModels] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(EXPORT_MODELS_KEY) || '["Lista completa de imóveis","Imóveis dentro do orçamento","Favoritos"]')
+    } catch {
+      return ['Lista completa de imóveis', 'Imóveis dentro do orçamento', 'Favoritos']
+    }
+  })
+
+  const scopeProperties = useMemo(() => {
+    if (scope === 'all') return properties
+    if (scope === 'selected') return properties.filter((property) => selectedIds.includes(property.id))
+    if (scope === 'favorites') return properties.filter((property) => favoriteIds.includes(property.id))
+    if (scope === 'city') return filteredProperties
+    if (scope === 'budget') return properties.filter((property) => monthlyCost(property) <= 1000)
+    if (scope === 'entry') return properties.filter((property) => (property.deposit || 0) + property.rent + property.iptu <= 5000)
+    return filteredProperties
+  }, [scope, properties, filteredProperties, favoriteIds, selectedIds])
+
+  const toggleField = (field: ExportField) => {
+    setFields((current) => current.some((item) => item.key === field.key)
+      ? current.filter((item) => item.key !== field.key)
+      : [...current, field])
+  }
+
+  const moveField = (index: number, direction: -1 | 1) => {
+    setFields((current) => {
+      const nextIndex = index + direction
+      if (nextIndex < 0 || nextIndex >= current.length) return current
+      const copy = [...current]
+      ;[copy[index], copy[nextIndex]] = [copy[nextIndex], copy[index]]
+      return copy
+    })
+  }
+
+  const saveModel = () => {
+    const name = modelName.trim()
+    if (!name) return
+    const next = [...savedModels.filter((item) => item !== name), name]
+    setSavedModels(next)
+    localStorage.setItem(EXPORT_MODELS_KEY, JSON.stringify(next))
+  }
+
+  const generate = () => {
+    if (!scopeProperties.length || !fields.length) return
+    const stamp = new Date().toISOString().slice(0, 10)
+    const filenameBase = `moradia-finder-${stamp}`
+    const extension = format === 'excel' ? 'xlsx' : format
+    const filename = `${filenameBase}.${extension}`
+
+    if (format === 'csv') exportCsv(scopeProperties, fields, filename)
+    if (format === 'json') exportJson(scopeProperties, fields, filename)
+    if (format === 'excel') exportExcel(scopeProperties, fields, filename)
+    if (format === 'pdf') exportPdf(scopeProperties, fields, filename, filters)
+
+    onComplete({
+      id: Date.now(),
+      name: filename,
+      format: format === 'excel' ? 'Excel (.xlsx)' : format === 'pdf' ? 'PDF' : format === 'json' ? 'JSON' : 'CSV',
+      count: scopeProperties.length,
+      date: new Date().toLocaleString('pt-BR'),
+      model: modelName,
+    })
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal export-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="modal-head">
+          <div><span className="eyebrow">EXPORTAÇÃO DE DADOS</span><h2>Exportar imóveis</h2></div>
+          <button className="icon-button" onClick={onClose}><X size={20} /></button>
+        </div>
+        <div className="export-layout">
+          <section className="export-options">
+            <label>Registros
+              <select value={scope} onChange={(event) => setScope(event.target.value)}>
+                <option value="filtered">Resultados filtrados</option>
+                <option value="selected" disabled={!selectedIds.length}>Somente selecionados</option>
+                <option value="favorites">Favoritos</option>
+                <option value="city">Imóveis filtrados por cidade</option>
+                <option value="budget">Dentro do orçamento</option>
+                <option value="entry">Entrada até R$ 5.000</option>
+                <option value="all">Todos os imóveis</option>
+              </select>
+            </label>
+            <label>Formato
+              <select value={format} onChange={(event) => setFormat(event.target.value)}>
+                <option value="xlsx">Excel (.xlsx)</option>
+                <option value="pdf">PDF</option>
+                <option value="csv">CSV</option>
+                <option value="json">JSON</option>
+              </select>
+            </label>
+            <label>Modelo
+              <div className="model-row">
+                <select value={modelName} onChange={(event) => setModelName(event.target.value)}>
+                  {savedModels.map((model) => <option key={model}>{model}</option>)}
+                  <option value="Modelo personalizado">Modelo personalizado</option>
+                </select>
+                <button type="button" className="outline-button" onClick={saveModel}>Salvar modelo</button>
+              </div>
+            </label>
+          </section>
+
+          <section className="field-selector">
+            <div className="field-column">
+              <h3>Campos disponíveis</h3>
+              <div className="field-list">
+                {exportFields.map((field) => (
+                  <label key={field.key} className={fields.some((item) => item.key === field.key) ? 'checked' : ''}>
+                    <input type="checkbox" checked={fields.some((item) => item.key === field.key)} onChange={() => toggleField(field)} />
+                    {field.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="field-column">
+              <h3>Colunas selecionadas</h3>
+              <div className="field-list selected-fields">
+                {fields.map((field, index) => (
+                  <div key={field.key}>
+                    <GripVertical size={15} />
+                    <span>{field.label}</span>
+                    <button type="button" onClick={() => moveField(index, -1)} disabled={index === 0}>↑</button>
+                    <button type="button" onClick={() => moveField(index, 1)} disabled={index === fields.length - 1}>↓</button>
+                  </div>
+                ))}
+                {!fields.length && <p>Nenhum campo selecionado.</p>}
+              </div>
+            </div>
+          </section>
+
+          <section className="export-preview">
+            <div className="preview-head"><div><span>Prévia</span><strong>{scopeProperties.length} imóvel{scopeProperties.length === 1 ? '' : 'eis'} selecionado{scopeProperties.length === 1 ? '' : 's'}</strong></div><span>{fields.length} campos</span></div>
+            {scopeProperties.length ? (
+              <div className="preview-table">
+                <table>
+                  <thead><tr>{fields.slice(0, 6).map((field) => <th key={field.key}>{field.label}</th>)}</tr></thead>
+                  <tbody>{scopeProperties.slice(0, 4).map((property) => <tr key={property.id}>{fields.slice(0, 6).map((field) => <td key={field.key}>{field.getValue(property)}</td>)}</tr>)}</tbody>
+                </table>
+              </div>
+            ) : <p className="preview-empty">Nenhum imóvel corresponde a esta seleção.</p>}
+          </section>
+        </div>
+        <div className="modal-actions export-actions">
+          <button type="button" className="outline-button" onClick={onClose}>Cancelar</button>
+          <button type="button" className="primary-button" onClick={generate} disabled={!scopeProperties.length || !fields.length}><Download size={16} /> Gerar e baixar</button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -266,10 +509,15 @@ function StatCard({ icon, label, value, detail, color }: { icon: React.ReactNode
   )
 }
 
-function PropertyCard({ property, favorite, onFavorite, onOpen }: { property: Property, favorite: boolean, onFavorite: () => void, onOpen: () => void }) {
+function PropertyCard({ property, favorite, onFavorite, onOpen, exportSelected, onExportSelect }: { property: Property, favorite: boolean, onFavorite: () => void, onOpen: () => void, exportSelected?: boolean, onExportSelect?: () => void }) {
   const status = budgetClass(property)
   return (
     <article className="property-card">
+      {onExportSelect && (
+        <label className="export-select" title="Selecionar imóvel">
+          <input type="checkbox" checked={exportSelected} onChange={onExportSelect} />
+        </label>
+      )}
       <button className="card-image" onClick={onOpen} aria-label={`Abrir ${property.title}`}>
         {property.image ? <img src={property.image} alt={property.title} /> : <div className="image-placeholder"><House size={32} /><span>Foto não informada</span></div>}
         <span className={`status-badge ${status.className}`}>{status.label}</span>
