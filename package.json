@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -18,7 +19,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-leaflet": "^5.0.0",
-    "xlsx": "^0.18.5"
+    "write-excel-file": "^4.1.21"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -27,6 +28,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "oxlint": "^1.98.0",
     "typescript": "~7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
   }
 }

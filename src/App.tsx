@@ -3,8 +3,10 @@ import {
   Bell, Building2, ChevronDown, Heart, House, LayoutDashboard, Map,
   MapPin, Menu, Plus, Search, Settings, SlidersHorizontal, Wallet,
   X, ExternalLink, BedDouble, Bath, CarFront, CalendarDays,
-  CheckCircle2, Clock3, Trash2, Download, FileText, GripVertical,
+  CheckCircle2, Clock3, Trash2, Download, FileText, GripVertical, UserRound, LogIn,
 } from 'lucide-react'
+import { useAuth } from './lib/auth'
+import { saveExportHistoryToSupabase, saveFavoriteToSupabase, savePropertyToSupabase } from './lib/propertyRepository'
 import {
   exportCsv, exportExcel, exportJson, exportPdf, exportFields,
   type ExportField,
@@ -17,9 +19,9 @@ type Property = {
   city: string
   neighborhood: string
   type: string
-  rent: number
-  iptu: number
-  condo: number
+  rent: number | null
+  iptu: number | null
+  condo: number | null
   rooms: number
   bathrooms: number
   parking: number
@@ -28,8 +30,8 @@ type Property = {
   sourceUrl: string
   verifiedAt: string
   image?: string
-  deposit?: number
-  firstRent?: number
+  deposit?: number | null
+  firstRent?: number | null
   pets?: boolean
   ownerDirect?: boolean
   description?: string
@@ -38,6 +40,7 @@ type Property = {
 const STORAGE_KEY = 'moradia-finder-properties'
 const EXPORT_HISTORY_KEY = 'moradia-finder-export-history'
 const EXPORT_MODELS_KEY = 'moradia-finder-export-models'
+const ALERTS_KEY = 'moradia-finder-alerts'
 
 type ExportHistory = {
   id: number
@@ -57,21 +60,26 @@ function readProperties(): Property[] {
   }
 }
 
-const money = (value: number) =>
-  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(value)
+const money = (value: number | null | undefined) =>
+  value === null || value === undefined
+    ? 'Não informado'
+    : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(value)
 
 function monthlyCost(property: Property) {
+  if (property.rent === null || property.iptu === null || property.condo === null) return null
   return property.rent + property.iptu + property.condo
 }
 
 function budgetClass(property: Property) {
   const cost = monthlyCost(property)
+  if (cost === null) return { label: 'Custo não informado', className: 'near' }
   if (cost <= 1000) return { label: 'Oportunidade', className: 'opportunity' }
   if (cost <= 1100) return { label: 'Próximo do orçamento', className: 'near' }
   return { label: 'Acima do orçamento', className: 'over' }
 }
 
 function App() {
+  const { user, loading, signOut } = useAuth()
   const [activePage, setActivePage] = useState('Dashboard')
   const [properties, setProperties] = useState<Property[]>(readProperties)
   const [selectedProperty, setSelectedProperty] = useState<Property | null>(null)
@@ -84,6 +92,11 @@ function App() {
   const [minRooms, setMinRooms] = useState(1)
   const [sort, setSort] = useState('monthly')
   const [showExport, setShowExport] = useState(false)
+  const [showAuth, setShowAuth] = useState(false)
+  const [compareIds, setCompareIds] = useState<number[]>([])
+  const [alerts, setAlerts] = useState<Array<{ id: number, title: string, city: string, maxRent: number }>>(() => {
+    try { return JSON.parse(localStorage.getItem(ALERTS_KEY) || '[]') } catch { return [] }
+  })
   const [selectedExportIds, setSelectedExportIds] = useState<number[]>([])
   const [exportHistory, setExportHistory] = useState<ExportHistory[]>(() => {
     try {
@@ -96,21 +109,47 @@ function App() {
   const saveProperties = (next: Property[]) => {
     setProperties(next)
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    if (user) {
+      const newest = next.find((property) => !properties.some((existing) => existing.id === property.id))
+      if (newest) void savePropertyToSupabase({
+        userId: user.id,
+        title: newest.title,
+        city: newest.city,
+        neighborhood: newest.neighborhood,
+        type: newest.type,
+        description: newest.description || '',
+        source: newest.source,
+        sourceUrl: newest.sourceUrl,
+        rent: newest.rent,
+        iptu: newest.iptu,
+        condo: newest.condo,
+        deposit: newest.deposit ?? null,
+        rooms: newest.rooms,
+        bathrooms: newest.bathrooms,
+        parking: newest.parking,
+        verifiedAt: newest.verifiedAt,
+      })
+    }
   }
 
   const filtered = useMemo(() => {
     const list = properties.filter((property) => {
       const text = `${property.title} ${property.city} ${property.neighborhood}`.toLowerCase()
+      const cost = monthlyCost(property)
       return (!search || text.includes(search.toLowerCase()))
         && (!city || property.city === city)
-        && monthlyCost(property) <= maxMonthly
+        && (cost === null ? maxMonthly >= 5000 : cost <= maxMonthly)
         && property.rooms >= minRooms
     })
     return [...list].sort((a, b) => {
       if (sort === 'distance') return a.distance - b.distance
       if (sort === 'rooms') return b.rooms - a.rooms
       if (sort === 'recent') return b.id - a.id
-      return monthlyCost(a) - monthlyCost(b)
+      const aCost = monthlyCost(a)
+      const bCost = monthlyCost(b)
+      if (aCost === null) return 1
+      if (bCost === null) return -1
+      return aCost - bCost
     })
   }, [properties, search, city, maxMonthly, minRooms, sort])
 
@@ -119,9 +158,11 @@ function App() {
     { label: 'Busca', icon: Search },
     { label: 'Resultados', icon: Building2 },
     { label: 'Mapa', icon: Map },
+    { label: 'Comparador', icon: Building2 },
     { label: 'Favoritos', icon: Heart },
     { label: 'Alertas', icon: Bell },
     { label: 'Minhas exportações', icon: FileText },
+    { label: 'Perfil', icon: UserRound },
     { label: 'Configurações', icon: Settings },
   ]
 
@@ -152,11 +193,11 @@ function App() {
             </button>
           ))}
         </nav>
-        <div className="profile">
+        <button className="profile profile-button" onClick={() => setActivePage('Perfil')}>
           <div className="avatar">KA</div>
-          <div><strong>Kauã Augusto</strong><span>Plano pessoal</span></div>
+          <div><strong>{user?.user_metadata?.full_name || user?.email || 'Usuário local'}</strong><span>{loading ? 'Verificando sessão' : user ? 'Conta conectada' : 'Plano pessoal'}</span></div>
           <ChevronDown size={16} />
-        </div>
+        </button>
       </aside>
 
       {mobileNav && <button className="nav-backdrop" aria-label="Fechar menu" onClick={() => setMobileNav(false)} />}
@@ -167,6 +208,11 @@ function App() {
           <div className="location"><MapPin size={17} /><span>Piracaia, SP</span></div>
           <div className="top-actions">
             <button className="icon-button" aria-label="Notificações"><Bell size={19} /><i /></button>
+            {loading ? null : user ? (
+              <button className="outline-button" onClick={() => setActivePage('Perfil')}><UserRound size={16} /> Conta</button>
+            ) : (
+              <button className="outline-button" onClick={() => setShowAuth(true)}><LogIn size={16} /> Entrar</button>
+            )}
             <button className="primary-button" onClick={() => setShowAdd(true)}><Plus size={17} /> Adicionar imóvel</button>
           </div>
         </header>
@@ -194,7 +240,7 @@ function App() {
 
               <section className="stats-grid">
                 <StatCard icon={<Building2 />} label="Imóveis encontrados" value={properties.length.toString()} detail="Nenhum dado fictício" color="blue" />
-                <StatCard icon={<CheckCircle2 />} label="Dentro do orçamento" value={properties.filter((p) => monthlyCost(p) <= 1000).length.toString()} detail="Custo mensal até R$ 1.000" color="green" />
+                <StatCard icon={<CheckCircle2 />} label="Dentro do orçamento" value={properties.filter((p) => { const cost = monthlyCost(p); return cost !== null && cost <= 1000 }).length.toString()} detail="Custo mensal até R$ 1.000" color="green" />
                 <StatCard icon={<Wallet />} label="Entrada disponível" value="R$ 5.000" detail="Orçamento definido" color="amber" />
                 <StatCard icon={<Heart />} label="Favoritos" value={favorites.length.toString()} detail="Lista pessoal" color="rose" />
               </section>
@@ -270,6 +316,81 @@ function App() {
             </section>
           )}
 
+          {activePage === 'Perfil' && (
+            <section className="profile-page">
+              <div className="profile-card">
+                <div className="avatar profile-avatar">{user?.email?.slice(0, 2).toUpperCase() || 'KA'}</div>
+                <div>
+                  <span className="eyebrow">PERFIL</span>
+                  <h2>{user?.user_metadata?.full_name || user?.email || 'Usuário local'}</h2>
+                  <p>{user?.email || 'Configure o Supabase para ativar a conta.'}</p>
+                </div>
+                {user ? (
+                  <button className="outline-button" onClick={signOut}>Sair</button>
+                ) : (
+                  <button className="primary-button" onClick={() => setShowAuth(true)}><LogIn size={16} /> Entrar ou cadastrar</button>
+                )}
+              </div>
+            </section>
+          )}
+
+          {activePage === 'Comparador' && (
+            <section className="comparator-page">
+              {compareIds.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon"><Building2 size={29} /></div>
+                  <h3>Selecione imóveis para comparar</h3>
+                  <p>Use o botão Comparar nos cards dos resultados ou favoritos.</p>
+                  <button className="primary-button" onClick={() => setActivePage('Resultados')}>Ir para resultados</button>
+                </div>
+              ) : (
+                <div className="comparison-table">
+                  <table>
+                    <thead><tr><th>Característica</th>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <th key={property.id}>{property.title}<button onClick={() => setCompareIds((current) => current.filter((id) => id !== property.id))}><X size={14} /></button></th>)}</tr></thead>
+                    <tbody>
+                      <tr><td>Cidade</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{property.city}</td>)}</tr>
+                      <tr><td>Bairro</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{property.neighborhood}</td>)}</tr>
+                      <tr><td>Aluguel</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{money(property.rent)}</td>)}</tr>
+                      <tr><td>Custo mensal</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{money(monthlyCost(property))}</td>)}</tr>
+                      <tr><td>Caução</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{money(property.deposit)}</td>)}</tr>
+                      <tr><td>Quartos</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{property.rooms}</td>)}</tr>
+                      <tr><td>Banheiros</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{property.bathrooms}</td>)}</tr>
+                      <tr><td>Garagem</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{property.parking}</td>)}</tr>
+                      <tr><td>Fonte</td>{properties.filter((property) => compareIds.includes(property.id)).map((property) => <td key={property.id}>{property.sourceUrl ? <a href={property.sourceUrl} target="_blank" rel="noreferrer">Abrir anúncio</a> : 'Não informado'}</td>)}</tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {activePage === 'Alertas' && (
+            <section className="alerts-page">
+              <div className="alerts-toolbar">
+                <div><h2>Alertas de busca</h2><p>{alerts.length} alerta{alerts.length === 1 ? '' : 's'} configurado{alerts.length === 1 ? '' : 's'}</p></div>
+                <button className="primary-button" onClick={() => {
+                  const next = [{ id: Date.now(), title: 'Novos imóveis em Piracaia', city: 'Piracaia', maxRent: 1000 }, ...alerts]
+                  setAlerts(next)
+                  localStorage.setItem(ALERTS_KEY, JSON.stringify(next))
+                }}><Plus size={16} /> Novo alerta</button>
+              </div>
+              {alerts.length === 0 ? (
+                <div className="empty-state"><div className="empty-icon"><Bell size={29} /></div><h3>Nenhum alerta configurado</h3><p>Crie um alerta para acompanhar novas oportunidades.</p></div>
+              ) : alerts.map((alert) => (
+                <article className="history-row" key={alert.id}>
+                  <div className="history-icon"><Bell size={18} /></div>
+                  <div className="history-main"><strong>{alert.title}</strong><span>{alert.city} · aluguel até R$ {alert.maxRent}</span></div>
+                  <div />
+                  <button className="outline-button" onClick={() => {
+                    const next = alerts.filter((item) => item.id !== alert.id)
+                    setAlerts(next)
+                    localStorage.setItem(ALERTS_KEY, JSON.stringify(next))
+                  }}><Trash2 size={15} /> Remover</button>
+                </article>
+              ))}
+            </section>
+          )}
+
           {activePage === 'Mapa' ? (
             <section className="map-placeholder">
               <div className="map-grid" />
@@ -280,17 +401,25 @@ function App() {
                 <button className="primary-button" onClick={() => setShowAdd(true)}><Plus size={17} /> Adicionar imóvel</button>
               </div>
             </section>
-          ) : activePage !== 'Minhas exportações' ? (
+          ) : !['Minhas exportações', 'Perfil', 'Comparador', 'Alertas'].includes(activePage) ? (
             <section className="properties-grid">
               {visibleProperties.map((property) => (
                 <PropertyCard
                   key={property.id}
                   property={property}
                   favorite={favorites.includes(property.id)}
-                  onFavorite={() => setFavorites((current) => current.includes(property.id) ? current.filter((id) => id !== property.id) : [...current, property.id])}
+                  onFavorite={() => setFavorites((current) => {
+                    const isFavorite = !current.includes(property.id)
+                    if (user) void saveFavoriteToSupabase(user.id, property.id, isFavorite)
+                    return isFavorite ? [...current, property.id] : current.filter((id) => id !== property.id)
+                  })}
                   onOpen={() => setSelectedProperty(property)}
                   exportSelected={selectedExportIds.includes(property.id)}
                   onExportSelect={() => setSelectedExportIds((current) => current.includes(property.id) ? current.filter((id) => id !== property.id) : [...current, property.id])}
+                  compareSelected={compareIds.includes(property.id)}
+                  onCompare={() => setCompareIds((current) => current.includes(property.id)
+                    ? current.filter((id) => id !== property.id)
+                    : current.length < 5 ? [...current, property.id] : current)}
                 />
               ))}
               {filtered.length === 0 && (
@@ -315,6 +444,7 @@ function App() {
 
       {showAdd && <AddPropertyModal onClose={() => setShowAdd(false)} onSave={(property) => { saveProperties([property, ...properties]); setShowAdd(false) }} />}
       {selectedProperty && <PropertyModal property={selectedProperty} onClose={() => setSelectedProperty(null)} onDelete={() => { saveProperties(properties.filter((p) => p.id !== selectedProperty.id)); setSelectedProperty(null) }} />}
+      {showAuth && <AuthModal onClose={() => setShowAuth(false)} />}
       {showExport && (
         <ExportModal
           properties={properties}
@@ -327,6 +457,15 @@ function App() {
             const next = [item, ...exportHistory]
             setExportHistory(next)
             localStorage.setItem(EXPORT_HISTORY_KEY, JSON.stringify(next))
+            if (user) void saveExportHistoryToSupabase({
+              userId: user.id,
+              fileName: item.name,
+              format: item.format,
+              propertyCount: item.count,
+              modelName: item.model,
+              filters: { cidade: city || 'Todas', custo_maximo: maxMonthly >= 5000 ? 'Sem limite' : String(maxMonthly), quartos_minimos: String(minRooms) },
+              fields: [],
+            })
             setShowExport(false)
           }}
         />
@@ -361,8 +500,11 @@ function ExportModal({ properties, filteredProperties, favoriteIds, selectedIds,
     if (scope === 'selected') return properties.filter((property) => selectedIds.includes(property.id))
     if (scope === 'favorites') return properties.filter((property) => favoriteIds.includes(property.id))
     if (scope === 'city') return filteredProperties
-    if (scope === 'budget') return properties.filter((property) => monthlyCost(property) <= 1000)
-    if (scope === 'entry') return properties.filter((property) => (property.deposit || 0) + property.rent + property.iptu <= 5000)
+    if (scope === 'budget') return properties.filter((property) => { const cost = monthlyCost(property); return cost !== null && cost <= 1000 })
+    if (scope === 'entry') return properties.filter((property) => {
+      if (property.rent === null || property.iptu === null) return false
+      return (property.deposit ?? 0) + property.rent + property.iptu <= 5000
+    })
     return filteredProperties
   }, [scope, properties, filteredProperties, favoriteIds, selectedIds])
 
@@ -390,7 +532,7 @@ function ExportModal({ properties, filteredProperties, favoriteIds, selectedIds,
     localStorage.setItem(EXPORT_MODELS_KEY, JSON.stringify(next))
   }
 
-  const generate = () => {
+  const generate = async () => {
     if (!scopeProperties.length || !fields.length) return
     const stamp = new Date().toISOString().slice(0, 10)
     const filenameBase = `moradia-finder-${stamp}`
@@ -399,7 +541,7 @@ function ExportModal({ properties, filteredProperties, favoriteIds, selectedIds,
 
     if (format === 'csv') exportCsv(scopeProperties, fields, filename)
     if (format === 'json') exportJson(scopeProperties, fields, filename)
-    if (format === 'excel') exportExcel(scopeProperties, fields, filename)
+    if (format === 'excel') await exportExcel(scopeProperties, fields, filename)
     if (format === 'pdf') exportPdf(scopeProperties, fields, filename, filters)
 
     onComplete({
@@ -500,6 +642,60 @@ function ExportModal({ properties, filteredProperties, favoriteIds, selectedIds,
   )
 }
 
+function AuthModal({ onClose }: { onClose: () => void }) {
+  const { signIn, signUp, resetPassword } = useAuth()
+  const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('login')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [fullName, setFullName] = useState('')
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setLoading(true)
+    setError('')
+    setMessage('')
+    const result = mode === 'signup'
+      ? await signUp(email, password, fullName)
+      : mode === 'reset'
+        ? await resetPassword(email)
+        : await signIn(email, password)
+    setLoading(false)
+    if (result.error) setError(result.error)
+    else if (mode === 'reset') setMessage('Confira seu e-mail para redefinir a senha.')
+    else if (mode === 'signup') setMessage('Cadastro realizado. Confirme o e-mail, se solicitado.')
+    else onClose()
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal auth-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="modal-head">
+          <div><span className="eyebrow">CONTA MORADIA FINDER</span><h2>{mode === 'signup' ? 'Criar conta' : mode === 'reset' ? 'Recuperar senha' : 'Entrar'}</h2></div>
+          <button className="icon-button" onClick={onClose}><X size={20} /></button>
+        </div>
+        <form className="auth-form" onSubmit={submit}>
+          {mode === 'signup' && <label>Nome completo<input required value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>}
+          <label>E-mail<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          {mode !== 'reset' && <label>Senha<input required type="password" minLength={6} value={password} onChange={(event) => setPassword(event.target.value)} /></label>}
+          {error && <p className="auth-error">{error}</p>}
+          {message && <p className="auth-message">{message}</p>}
+          <button className="primary-button" type="submit" disabled={loading}>
+            {loading ? 'Processando...' : mode === 'signup' ? 'Cadastrar' : mode === 'reset' ? 'Enviar recuperação' : 'Entrar'}
+          </button>
+          <div className="auth-links">
+            {mode !== 'login' && <button type="button" onClick={() => { setMode('login'); setError(''); setMessage('') }}>Entrar</button>}
+            {mode !== 'signup' && <button type="button" onClick={() => { setMode('signup'); setError(''); setMessage('') }}>Criar conta</button>}
+            {mode !== 'reset' && <button type="button" onClick={() => { setMode('reset'); setError(''); setMessage('') }}>Esqueci minha senha</button>}
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
 function StatCard({ icon, label, value, detail, color }: { icon: React.ReactNode, label: string, value: string, detail: string, color: string }) {
   return (
     <article className="stat-card">
@@ -509,8 +705,9 @@ function StatCard({ icon, label, value, detail, color }: { icon: React.ReactNode
   )
 }
 
-function PropertyCard({ property, favorite, onFavorite, onOpen, exportSelected, onExportSelect }: { property: Property, favorite: boolean, onFavorite: () => void, onOpen: () => void, exportSelected?: boolean, onExportSelect?: () => void }) {
+function PropertyCard({ property, favorite, onFavorite, onOpen, exportSelected, onExportSelect, compareSelected, onCompare }: { property: Property, favorite: boolean, onFavorite: () => void, onOpen: () => void, exportSelected?: boolean, onExportSelect?: () => void, compareSelected?: boolean, onCompare?: () => void }) {
   const status = budgetClass(property)
+  const cost = monthlyCost(property)
   return (
     <article className="property-card">
       {onExportSelect && (
@@ -535,9 +732,14 @@ function PropertyCard({ property, favorite, onFavorite, onOpen, exportSelected, 
           <span><CarFront size={15} /> {property.parking}</span>
         </div>
         <div className="card-footer">
-          <div><small>Custo mensal</small><strong>{money(monthlyCost(property))}</strong></div>
+          <div><small>Custo mensal</small><strong>{money(cost)}</strong></div>
           <span className="source"><Clock3 size={12} /> {property.source}</span>
         </div>
+        {onCompare && (
+          <button className={`compare-card-button ${compareSelected ? 'selected' : ''}`} onClick={onCompare}>
+            {compareSelected ? 'Remover da comparação' : 'Adicionar à comparação'}
+          </button>
+        )}
       </div>
     </article>
   )
@@ -558,9 +760,9 @@ function AddPropertyModal({ onClose, onSave }: { onClose: () => void, onSave: (p
       city: form.city,
       neighborhood: form.neighborhood || 'Não informado',
       type: form.type,
-      rent: Number(form.rent) || 0,
-      iptu: Number(form.iptu) || 0,
-      condo: Number(form.condo) || 0,
+      rent: form.rent === '' ? null : Number(form.rent),
+      iptu: form.iptu === '' ? null : Number(form.iptu),
+      condo: form.condo === '' ? null : Number(form.condo),
       rooms: Number(form.rooms),
       bathrooms: Number(form.bathrooms),
       parking: Number(form.parking),
@@ -569,8 +771,8 @@ function AddPropertyModal({ onClose, onSave }: { onClose: () => void, onSave: (p
       sourceUrl: form.sourceUrl,
       verifiedAt: new Date().toLocaleDateString('pt-BR'),
       image: form.image || undefined,
-      deposit: form.deposit ? Number(form.deposit) : undefined,
-      firstRent: form.firstRent ? Number(form.firstRent) : undefined,
+      deposit: form.deposit === '' ? null : Number(form.deposit),
+      firstRent: form.firstRent === '' ? null : Number(form.firstRent),
       pets: form.pets,
       ownerDirect: form.ownerDirect,
       description: form.description,
@@ -613,7 +815,9 @@ function AddPropertyModal({ onClose, onSave }: { onClose: () => void, onSave: (p
 function PropertyModal({ property, onClose, onDelete }: { property: Property, onClose: () => void, onDelete: () => void }) {
   const status = budgetClass(property)
   const cost = monthlyCost(property)
-  const entry = (property.deposit || 0) + (property.firstRent || property.rent) + property.iptu
+  const entry = property.rent !== null && property.iptu !== null
+    ? (property.deposit ?? 0) + (property.firstRent ?? property.rent) + property.iptu
+    : null
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal detail-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>

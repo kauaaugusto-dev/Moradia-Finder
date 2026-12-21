@@ -160,3 +160,25 @@ Ponto de correção necessário: campos financeiros desconhecidos precisam perma
 ## Conclusão
 
 A base visual e os principais módulos locais estão operacionais e compilam corretamente. A plataforma ainda não deve ser considerada completa para uso real com dados compartilhados entre usuários: autenticação, banco persistente, pesquisa multifonte e monitoramento permanecem pendentes.
+
+## Atualização definitiva após correções
+
+As seguintes correções foram adicionadas após a auditoria inicial:
+
+- RLS explícita e revogação de acesso público para `public.integrations`, com migração versionada.
+- Dependência vulnerável `xlsx` removida e substituída por `write-excel-file`, sem vulnerabilidades no audit atual.
+- Valores financeiros desconhecidos preservados como `null`.
+- Testes Vitest para custos mensais, entrada e classificação financeira.
+- Modal real de cadastro, login, recuperação e logout do Supabase Auth.
+- Persistência preparada para propriedades, favoritos e exportações no Supabase.
+- Comparador funcional para até cinco imóveis.
+- Estrutura de alertas persistida localmente com remoção e criação.
+- Migrações de trigger de perfil e restrições financeiras/geométricas.
+
+Validações concluídas:
+
+- `npm run test`: 5 testes aprovados.
+- `npm run lint`: aprovado.
+- `npm run build`: aprovado.
+- `npm audit --omit=dev`: zero vulnerabilidades.
+- Servidor Vite local: HTTP 200.
