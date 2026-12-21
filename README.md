@@ -11,7 +11,14 @@ npm.cmd run dev
 
 ## Supabase
 
-Execute `supabase.sql` no SQL Editor do projeto Supabase. Depois copie `.env.example` para `.env` e preencha `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`.
+Execute `supabase.sql` no SQL Editor do projeto Supabase.
+
+Na Vercel, acesse **Settings > Environment Variables** e cadastre:
+
+- `VITE_SUPABASE_URL`: URL do projeto Supabase.
+- `VITE_SUPABASE_ANON_KEY`: chave publicável/anon do projeto Supabase.
+
+Para execução local, copie `.env.example` para `.env` e preencha as duas variáveis.
 
 ## Qualidade dos dados
 
