@@ -1,12 +1,21 @@
+import {
+  extractPrice,
+  extractRooms,
+  filterOrganicResults,
+  readSerpApiPayload,
+  serpApiHttpError,
+  serpApiNetworkError,
+  validateSerpApiKey,
+  type ProviderDomain,
+} from './logic.ts'
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-type Provider = {
-  name: string
-  domain: string
+type Provider = ProviderDomain & {
   searchUrl: (city: string, price: number) => string
 }
 
@@ -20,35 +29,6 @@ const providers: Provider[] = [
   { name: 'Mercado Livre Imóveis', domain: 'imoveis.mercadolivre.com.br', searchUrl: (city, _price) => `https://imoveis.mercadolivre.com.br/aluguel/sao-paulo/${encodeURIComponent(city.toLowerCase())}/` },
 ]
 
-function extractPrice(text: string): number | null {
-  const match = text.match(/R\$\s*([\d.,]+)/i)
-  if (!match) return null
-  return Number(match[1].replace(/\./g, '').replace(',', '.'))
-}
-
-function extractRooms(text: string): number | null {
-  const match = text.match(/(\d+)\s*(quarto|quartos|dormitório|dormitórios)/i)
-  return match ? Number(match[1]) : null
-}
-
-function getProvider(link: string) {
-  return providers.find((provider) => link.includes(provider.domain))
-}
-
-function isLikelyListingUrl(link: string, providerName: string): boolean {
-  const value = link.toLower();
-  if (!value || /\/(search|busca|pesquisa)(\/|\?|$)/.test(value)) return false;
-
-  if (providerName === 'OLX') return /-[a-z0-9]+(?:\.html)?(?:\?|$)/i.test(value) || /\/d\/imoveis/i.test(value);
-  if (providerName === 'Viva Real') return /\/imovel\//i.test(value);
-  if (providerName === 'ZAP Imóveis') return /\/imovel\//i.test(value);
-  if (providerName === 'QuintoAndar') return /\/imovel\//i.test(value);
-  if (providerName === 'Imovelweb') return /\/propiedades\//i.test(value) || /\/imovel\//i.test(value);
-  if (providerName === 'Chaves na Mão') return /\/imovel\//i.test(value) || /-i\d+/i.test(value);
-  if (providerName === 'Mercado Livre Imóveis') return /\/MLB[-_]?/i.test(value) || /-[a-z0-9]+[-]?\d+/i.test(value);
-  return false;
-}
-
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: corsHeaders })
@@ -58,11 +38,14 @@ Deno.serve(async (request) => {
     const cities: string[] = Array.isArray(body.cities) ? body.cities : ['Piracaia']
     const maxRent = Number(body.maxRent) || 1000
     const minRooms = Number(body.minRooms) || 1
-    const apiKey = Deno.env.get('SERPAPI_API_KEY')
+    const keyValidation = validateSerpApiKey(Deno.env.get('SERPAPI_API_KEY'))
 
-    if (!apiKey) {
+    if (!keyValidation.ok) {
+      const error = keyValidation.reason === 'missing'
+        ? 'SERPAPI_API_KEY não configurada no backend.'
+        : 'SERPAPI_API_KEY contém um placeholder, não uma credencial.'
       return new Response(JSON.stringify({
-        error: 'SERPAPI_API_KEY não configurada no backend.',
+        error,
         configured: false,
         properties: [],
         diagnostics: providers.map((provider) => ({
@@ -70,23 +53,7 @@ Deno.serve(async (request) => {
           status: 'unavailable',
           count: 0,
           elapsedMs: 0,
-          error: 'Credencial não configurada.',
-          searchUrl: provider.searchUrl(cities[0], maxRent),
-        })),
-      }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-    }
-
-    if (!apiKey.trim() || apiKey.trim().length < 20 || apiKey.trim().toLowerCase().includes('sua_chave')) {
-      return new Response(JSON.stringify({
-        error: 'SERPAPI_API_KEY não contém uma chave válida.',
-        configured: false,
-        properties: [],
-        diagnostics: providers.map((provider) => ({
-          source: provider.name,
-          status: 'unavailable',
-          count: 0,
-          elapsedMs: 0,
-          error: 'Chave SerpAPI ausente ou placeholder inválido.',
+          error,
           searchUrl: provider.searchUrl(cities[0], maxRent),
         })),
       }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -107,7 +74,7 @@ Deno.serve(async (request) => {
       url.searchParams.set('hl', 'pt')
       url.searchParams.set('gl', 'br')
       url.searchParams.set('num', '10')
-      url.searchParams.set('api_key', apiKey)
+      url.searchParams.set('api_key', keyValidation.apiKey)
 
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 12000)
@@ -115,15 +82,40 @@ Deno.serve(async (request) => {
       try {
         const response = await fetch(url, { signal: controller.signal })
         clearTimeout(timeout)
-        if (!response.ok) throw new Error(`SerpAPI HTTP ${response.status}`)
-        const data = await response.json()
+        const httpError = serpApiHttpError(response)
+        if (httpError) {
+          diagnostics.push({
+            source: provider.name,
+            status: 'unavailable',
+            httpStatus: response.status,
+            count: 0,
+            elapsedMs: Date.now() - started,
+            error: httpError,
+            searchUrl: provider.searchUrl(cities[0], maxRent),
+          })
+          continue
+        }
+
+        const parsed = await readSerpApiPayload(response)
+        if ('error' in parsed) {
+          diagnostics.push({
+            source: provider.name,
+            status: 'unavailable',
+            httpStatus: response.status,
+            count: 0,
+            elapsedMs: Date.now() - started,
+            error: parsed.error,
+            searchUrl: provider.searchUrl(cities[0], maxRent),
+          })
+          continue
+        }
+
+        const data = parsed.data
         const organic = Array.isArray(data.organic_results) ? data.organic_results : []
 
         let count = 0
-        for (const item of organic) {
-          const link = String(item.link || '')
-          if (!link || getProvider(link)?.name !== provider.name) continue
-          if (!isLikelyListingUrl(link, provider.name)) continue
+        for (const item of filterOrganicResults(organic, provider.name, providers)) {
+          const link = item.link
           const title = String(item.title || 'Título não informado')
           const description = String(item.snippet || 'Não informado')
           const rent = extractPrice(`${title} ${description}`)
@@ -156,6 +148,7 @@ Deno.serve(async (request) => {
         diagnostics.push({
           source: provider.name,
           status: 'responded',
+          httpStatus: response.status,
           count,
           elapsedMs: Date.now() - started,
           error: null,
@@ -163,13 +156,11 @@ Deno.serve(async (request) => {
         })
       } catch (error) {
         clearTimeout(timeout)
-        const message = error instanceof Error ? error.message : 'Falha desconhecida'
-        const diagnosticError = message.includes('401')
-          ? 'SerpAPI HTTP 401: chave inválida, não configurada ou sem acesso.'
-          : message
+        const diagnosticError = serpApiNetworkError(error)
         diagnostics.push({
           source: provider.name,
           status: 'unavailable',
+          httpStatus: null,
           count: 0,
           elapsedMs: Date.now() - started,
           error: diagnosticError,

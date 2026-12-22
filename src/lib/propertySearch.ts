@@ -25,6 +25,7 @@ export type RealProperty = {
 export type SearchDiagnostic = {
   source: string
   status: 'responded' | 'unavailable'
+  httpStatus?: number | null
   count: number
   elapsedMs: number
   error: string | null
