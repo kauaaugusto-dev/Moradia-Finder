@@ -35,6 +35,20 @@ function getProvider(link: string) {
   return providers.find((provider) => link.includes(provider.domain))
 }
 
+function isLikelyListingUrl(link: string, providerName: string): boolean {
+  const value = link.toLower();
+  if (!value || /\/(search|busca|pesquisa)(\/|\?|$)/.test(value)) return false;
+
+  if (providerName === 'OLX') return /-[a-z0-9]+(?:\.html)?(?:\?|$)/i.test(value) || /\/d\/imoveis/i.test(value);
+  if (providerName === 'Viva Real') return /\/imovel\//i.test(value);
+  if (providerName === 'ZAP Imóveis') return /\/imovel\//i.test(value);
+  if (providerName === 'QuintoAndar') return /\/imovel\//i.test(value);
+  if (providerName === 'Imovelweb') return /\/propiedades\//i.test(value) || /\/imovel\//i.test(value);
+  if (providerName === 'Chaves na Mão') return /\/imovel\//i.test(value) || /-i\d+/i.test(value);
+  if (providerName === 'Mercado Livre Imóveis') return /\/MLB[-_]?/i.test(value) || /-[a-z0-9]+[-]?\d+/i.test(value);
+  return false;
+}
+
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: corsHeaders })
@@ -57,6 +71,22 @@ Deno.serve(async (request) => {
           count: 0,
           elapsedMs: 0,
           error: 'Credencial não configurada.',
+          searchUrl: provider.searchUrl(cities[0], maxRent),
+        })),
+      }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    }
+
+    if (!apiKey.trim() || apiKey.trim().length < 20 || apiKey.trim().toLowerCase().includes('sua_chave')) {
+      return new Response(JSON.stringify({
+        error: 'SERPAPI_API_KEY não contém uma chave válida.',
+        configured: false,
+        properties: [],
+        diagnostics: providers.map((provider) => ({
+          source: provider.name,
+          status: 'unavailable',
+          count: 0,
+          elapsedMs: 0,
+          error: 'Chave SerpAPI ausente ou placeholder inválido.',
           searchUrl: provider.searchUrl(cities[0], maxRent),
         })),
       }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -93,6 +123,7 @@ Deno.serve(async (request) => {
         for (const item of organic) {
           const link = String(item.link || '')
           if (!link || getProvider(link)?.name !== provider.name) continue
+          if (!isLikelyListingUrl(link, provider.name)) continue
           const title = String(item.title || 'Título não informado')
           const description = String(item.snippet || 'Não informado')
           const rent = extractPrice(`${title} ${description}`)
@@ -132,12 +163,16 @@ Deno.serve(async (request) => {
         })
       } catch (error) {
         clearTimeout(timeout)
+        const message = error instanceof Error ? error.message : 'Falha desconhecida'
+        const diagnosticError = message.includes('401')
+          ? 'SerpAPI HTTP 401: chave inválida, não configurada ou sem acesso.'
+          : message
         diagnostics.push({
           source: provider.name,
           status: 'unavailable',
           count: 0,
           elapsedMs: Date.now() - started,
-          error: error instanceof Error ? error.message : 'Falha desconhecida',
+          error: diagnosticError,
           searchUrl: provider.searchUrl(cities[0], maxRent),
         })
       }

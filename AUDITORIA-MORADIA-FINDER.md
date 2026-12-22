@@ -209,6 +209,32 @@ Testes desta correção:
 - Interface testada com Supabase ausente: mostrou erro claro e não exibiu anúncios fictícios.
 - Nenhum anúncio real foi contabilizado sem backend configurado.
 
+## Validação real da SerpAPI em 21/12/2026
+
+### Evidências verificadas
+
+- A Edge Function `search-properties` está publicada e ativa no projeto `vewgkucoyjedlkvyeghg`.
+- O endpoint requer autenticação JWT e respondeu corretamente ao usar a chave publishable.
+- O segredo `SERPAPI_API_KEY` está registrado no projeto.
+- A chamada real foi enviada com Piracaia, seis cidades configuradas, limite de R$ 1.000 e mínimo de um quarto.
+- Todas as fontes retornaram indisponíveis antes da consulta SerpAPI porque o valor secreto ainda não passou na validação da função.
+- Anúncios reais encontrados: 0.
+- Links individuais validados: 0.
+- Persistência de anúncios reais: não executada porque não houve resultados validados.
+- O diagnóstico de interface mostrou fonte, quantidade, tempo e erro.
+
+### Causa atual
+
+O segredo usado no projeto não contém uma chave SerpAPI válida reconhecida pelo conector. A função detecta placeholder ou formato inválido e não envia a chamada externa.
+
+### Correções aplicadas neste teste
+
+- Validação explícita do segredo antes da chamada.
+- Rejeição de páginas genéricas de pesquisa como anúncios individuais.
+- Diagnóstico específico para HTTP 401 da SerpAPI.
+- Persistência preparada para os resultados reais válidos.
+- Configuração pública local do Supabase criada sem chaves privadas.
+
 Validações concluídas:
 
 - `npm run test`: 5 testes aprovados.

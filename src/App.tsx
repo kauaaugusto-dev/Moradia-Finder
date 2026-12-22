@@ -229,6 +229,28 @@ function App() {
       })
       setSearchDiagnostics(result.diagnostics)
       setRealProperties(result.properties)
+      if (user) {
+        for (const property of result.properties) {
+          void savePropertyToSupabase({
+            userId: user.id,
+            title: property.title,
+            city: property.city,
+            neighborhood: property.neighborhood,
+            type: property.type,
+            description: property.description,
+            source: property.source,
+            sourceUrl: property.sourceUrl,
+            rent: property.rent,
+            iptu: property.iptu,
+            condo: property.condo,
+            deposit: property.deposit,
+            rooms: property.rooms,
+            bathrooms: property.bathrooms,
+            parking: property.parking,
+            verifiedAt: property.verifiedAt,
+          })
+        }
+      }
       if (user) void saveSearchToSupabase({
         userId: user.id,
         filters: { city, maxRent: maxMonthly, minRooms, sources: result.diagnostics.map((item) => item.source) },
